@@ -1,0 +1,3 @@
+# Optional semantic model for local experiments; large model downloads make this unsuitable for a small Vercel function.
+-r requirements.txt
+sentence-transformers>=3.3,<6.0
