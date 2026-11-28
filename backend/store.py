@@ -58,7 +58,19 @@ class FirestoreStore:
     def __init__(self, service_account_json: str, project_id: str | None):
         import firebase_admin
         from firebase_admin import credentials, firestore
-        info = json.loads(service_account_json)
+        try:
+            info = json.loads(service_account_json)
+            # Vercel values are sometimes pasted with an extra JSON-string layer.
+            if isinstance(info, str):
+                info = json.loads(info)
+        except (json.JSONDecodeError, TypeError) as exc:
+            raise RuntimeError(
+                "FIREBASE_SERVICE_ACCOUNT_JSON must contain the complete Firebase service-account JSON key."
+            ) from exc
+        if not isinstance(info, dict) or info.get("type") != "service_account":
+            raise RuntimeError(
+                'FIREBASE_SERVICE_ACCOUNT_JSON must be the complete JSON key with "type": "service_account".'
+            )
         if project_id: info["project_id"] = project_id
         try:
             app = firebase_admin.get_app("echo")
