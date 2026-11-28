@@ -54,28 +54,56 @@ class SQLiteStore:
             for row in rows: self.put_report(row)
 
 
+def _parse_service_account(service_account_json: str, project_id: str | None) -> tuple[dict, str]:
+    """Parse a service-account JSON value without exposing its credential contents."""
+    raw = service_account_json.strip().lstrip("\ufeff")
+    try:
+        info = json.loads(raw)
+        # Dashboard copy/paste can add one or more JSON-string wrappers.
+        for _ in range(2):
+            if not isinstance(info, str):
+                break
+            info = json.loads(info)
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise RuntimeError(
+            "FIREBASE_SERVICE_ACCOUNT_JSON must contain the complete Firebase service-account JSON object."
+        ) from exc
+
+    if not isinstance(info, dict):
+        raise RuntimeError(
+            "FIREBASE_SERVICE_ACCOUNT_JSON must decode to a JSON object, not a file path or JSON fragment."
+        )
+    if info.get("type") != "service_account":
+        raise RuntimeError(
+            'FIREBASE_SERVICE_ACCOUNT_JSON is not a Firebase service-account key: its top-level "type" must be "service_account".'
+        )
+
+    required = ("project_id", "client_email", "private_key")
+    missing = [key for key in required if not isinstance(info.get(key), str) or not info[key].strip()]
+    if missing:
+        raise RuntimeError(
+            "FIREBASE_SERVICE_ACCOUNT_JSON is incomplete; required fields are project_id, client_email, and private_key."
+        )
+
+    key_project_id = info["project_id"].strip()
+    configured_project_id = project_id.strip() if project_id else ""
+    if configured_project_id and configured_project_id != key_project_id:
+        raise RuntimeError(
+            "FIREBASE_PROJECT_ID must match the project_id inside FIREBASE_SERVICE_ACCOUNT_JSON."
+        )
+    info["project_id"] = key_project_id
+    return info, configured_project_id or key_project_id
+
+
 class FirestoreStore:
     def __init__(self, service_account_json: str, project_id: str | None):
         import firebase_admin
         from firebase_admin import credentials, firestore
-        try:
-            info = json.loads(service_account_json)
-            # Vercel values are sometimes pasted with an extra JSON-string layer.
-            if isinstance(info, str):
-                info = json.loads(info)
-        except (json.JSONDecodeError, TypeError) as exc:
-            raise RuntimeError(
-                "FIREBASE_SERVICE_ACCOUNT_JSON must contain the complete Firebase service-account JSON key."
-            ) from exc
-        if not isinstance(info, dict) or info.get("type") != "service_account":
-            raise RuntimeError(
-                'FIREBASE_SERVICE_ACCOUNT_JSON must be the complete JSON key with "type": "service_account".'
-            )
-        if project_id: info["project_id"] = project_id
+        info, resolved_project_id = _parse_service_account(service_account_json, project_id)
         try:
             app = firebase_admin.get_app("echo")
         except ValueError:
-            app = firebase_admin.initialize_app(credentials.Certificate(info), {"projectId": info.get("project_id")}, name="echo")
+            app = firebase_admin.initialize_app(credentials.Certificate(info), {"projectId": resolved_project_id}, name="echo")
         self.db = firestore.client(app=app)
         self.reports = self.db.collection("echo_reports")
         self.meta = self.db.collection("echo_meta")
